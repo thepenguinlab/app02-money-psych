@@ -401,6 +401,54 @@ const state = {
 };
 const root = document.getElementById("app");
 
+/* ---------- 히스토리(뒤로가기) ----------
+   화면을 innerHTML 로 갈아끼우는 구조라 주소가 안 바뀐다 → 브라우저 입장에선 페이지가 하나뿐이고
+   뒤로가기 = 사이트 이탈이 된다. 그래서 단계마다 history 항목을 쌓는다.
+   주소는 그대로 두고 history.state 에만 단계를 담는다(문항 번호를 URL 에 노출하지 않는다).
+   sid = 로드마다 새로 뽑는 표식. 새로고침 후 남아 있는 이전 세션 항목은 랜딩으로 되돌린다. */
+const NAV_APP = "penguinlab-moneypsych";
+const NAV_SID = Math.random().toString(36).slice(2) + Date.now().toString(36);
+let navDepth = 0;          // 우리가 쌓은 항목 수 (다시 하기에서 통째로 되감을 때 쓴다)
+let navPendingReset = false;
+
+function navSnap(){ return {app:NAV_APP, sid:NAV_SID, d:navDepth, view:state.view, qIndex:state.qIndex, archiveFrom:state.archiveFrom}; }
+function navReplace(){ try{ history.replaceState(navSnap(), ""); }catch(e){} }
+function navPush(){ navDepth++; try{ history.pushState(navSnap(), ""); }catch(e){ navDepth--; } }
+/* 앞으로 가는 전환은 전부 여기를 지난다 — 상태 변경 → 단계 쌓기 → 렌더 */
+function navGo(mutate){ mutate(); navPush(); render(); }
+/* 뒤로 가는 경로(‹ 이전 · ‹ 돌아가기)는 뒤로가기 그 자체를 쓴다.
+   버튼과 시스템 제스처가 같은 코드를 지나므로 두 경로가 어긋날 수 없다. */
+function navBack(){ history.back(); }
+
+function navApply(s){
+  if(s.view==="result" && !state.result){ navResetToLanding(); return; }  // 되돌아갈 결과가 없다 — 빈 화면 방지
+  state.view = s.view;
+  state.qIndex = s.qIndex || 0;
+  state.archiveFrom = s.archiveFrom || "landing";
+  render();
+}
+
+function navResetToLanding(){
+  state.view="landing"; state.qIndex=0; state.archiveFrom="landing";
+  state.answers=new Array(QUESTIONS.length).fill(null);
+  state.result=null;
+  navDepth = 0; navReplace(); render();
+}
+
+/* 다시 하기 = 쌓아둔 단계를 통째로 되감아 첫 항목으로. 그래야 이후 뒤로가기가 정상적으로 사이트를 나간다. */
+function navRestart(){
+  if(navDepth>0){ navPendingReset = true; history.go(-navDepth); }
+  else navResetToLanding();
+}
+
+window.addEventListener("popstate", function(e){
+  const s = e.state;
+  if(!s || s.app!==NAV_APP){ navPendingReset=false; return; }   // 우리 항목이 아니면 브라우저에 맡긴다
+  navDepth = s.d || 0;
+  if(navPendingReset || s.sid!==NAV_SID){ navPendingReset=false; navResetToLanding(); return; }
+  navApply(s);
+});
+
 function render(){
   window.scrollTo(0,0);
   if(state.view==="landing") root.innerHTML = viewLanding();
@@ -614,12 +662,12 @@ function answer(val){
   }
   setTimeout(()=>{
     if(state.qIndex < QUESTIONS.length - 1){
-      state.qIndex++;
-      render();
+      navGo(()=>{ state.qIndex++; });
     } else {
-      state.result = scoreTest(state.answers);
-      state.view = "result";
-      render();
+      navGo(()=>{
+        state.result = scoreTest(state.answers);
+        state.view = "result";
+      });
     }
   }, 190);
 }
@@ -629,19 +677,18 @@ function bind(){
     el.addEventListener("click", ()=>{
       const act = el.getAttribute("data-act");
       if(act==="start"){
-        state.answers = new Array(QUESTIONS.length).fill(null);
-        state.qIndex = 0; state.view="test"; render();
+        navGo(()=>{
+          state.answers = new Array(QUESTIONS.length).fill(null);
+          state.qIndex = 0; state.view="test";
+        });
       }
       else if(act==="back"){
-        if(state.qIndex>0){ state.qIndex--; render(); }
+        if(state.qIndex>0) navBack();
       }
-      else if(act==="restart"){
-        state.answers = new Array(QUESTIONS.length).fill(null);
-        state.qIndex=0; state.result=null; state.view="landing"; render();
-      }
-      else if(act==="archive-landing"){ state.archiveFrom="landing"; state.view="archive"; render(); }
-      else if(act==="archive-result"){ state.archiveFrom="result"; state.view="archive"; render(); }
-      else if(act==="archive-back"){ state.view = state.result ? "result" : "landing"; render(); }
+      else if(act==="restart"){ navRestart(); }
+      else if(act==="archive-landing"){ navGo(()=>{ state.archiveFrom="landing"; state.view="archive"; }); }
+      else if(act==="archive-result"){ navGo(()=>{ state.archiveFrom="result"; state.view="archive"; }); }
+      else if(act==="archive-back"){ navBack(); }
       else if(act==="copy"){ copyShare(); }
     });
   });
@@ -712,6 +759,7 @@ window.__selfCheck = (function selfCheck(){
   return {errs, questionCount:QUESTIONS.length, perAxis, typeCount:Object.keys(TYPES).length};
 })();
 
+navReplace();   // 첫 항목을 랜딩 단계로 확정 — 여기서 뒤로가면 그때만 사이트를 나간다
 render();
 </script>
 </body>
